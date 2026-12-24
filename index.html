@@ -81,12 +81,16 @@ h1{font-size:clamp(34px,10vw,42px);line-height:1.05;font-weight:500;letter-spaci
 .act{transition:opacity .35s,transform .6s var(--ease)}
 .boom .card{pointer-events:none}
 .done .end{opacity:1;visibility:visible;transform:none;transition-delay:.1s}
-.done .act{transition-delay:.5s}
+.done .act{transition-delay:.9s}
+.w,.w span{display:inline-block}
+.done .w span{animation:rise .8s calc(.1s + var(--i)*34ms) cubic-bezier(.2,1.2,.3,1) both}
+.done #text2{animation:rise .9s .75s var(--ease) both}
+@keyframes rise{from{opacity:0;transform:translateY(.55em) scale(.86)}}
 .done .wash{opacity:0;transition:none}
 .done .go{color:#fff;transition:none}
 .done .track,.done .turn{background:rgb(38 38 38/.72)}
 .done .go:focus-visible{outline-color:#fff}
-@media(prefers-reduced-motion:reduce){*,*::after{transition-duration:.01s!important;transition-delay:0s!important}}
+@media(prefers-reduced-motion:reduce){*,*::after{transition-duration:.01s!important;transition-delay:0s!important;animation:none!important}}
 </style>
 </head>
 <body>
@@ -143,6 +147,7 @@ const PASS = {
   titre: 'Je construis ton app.',
   texte: 'Tu me la demandes depuis longtemps.\nTu imagines, je m’occupe du reste.',
   dos: 'Valable pour une app, faite rien que pour toi.',
+  son: true,                       // false : animation sans son
   finTitre: 'Pass activé.',
   finTexte: 'Ton app commence ici.\nOn s’y met quand tu veux.'
 };
@@ -154,7 +159,14 @@ $('sign').textContent = PASS.signature;
 $('title').textContent = PASS.titre;
 $('text').textContent = PASS.texte;
 $('deal').textContent = PASS.dos;
-$('title2').textContent = PASS.finTitre;
+const t2 = $('title2'); let li = 0;
+t2.setAttribute('aria-label', PASS.finTitre);
+PASS.finTitre.split(' ').forEach((w, i) => {
+  if (i) t2.append(' ');
+  const s = document.createElement('span'); s.className = 'w'; s.ariaHidden = 'true';
+  for (const ch of w) { const l = document.createElement('span'); l.textContent = ch; l.style.setProperty('--i', li++); s.append(l) }
+  t2.append(s);
+});
 $('text2').textContent = PASS.finTexte;
 
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -221,7 +233,7 @@ const make = (gl, frag, names) => {
   gl.linkProgram(pr);
   if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return null;
   gl.useProgram(pr);
-  return Object.fromEntries(names.map(n => [n, gl.getUniformLocation(pr, n)]));
+  return Object.assign(Object.fromEntries(names.map(n => [n, gl.getUniformLocation(pr, n)])), {pr});
 };
 const U = make(gl, frag, ['r', 'm', 't', 'lit', 'hot']);
 
@@ -229,8 +241,11 @@ const U = make(gl, frag, ['r', 'm', 't', 'lit', 'hot']);
 const sky = $('sky'), sg = sky.getContext('webgl2', {antialias: false, powerPreference: 'high-performance'});
 const V = make(sg, `#version 300 es
 precision highp float;
-uniform vec2 r,c,m;uniform float t,flow,pw,k,hz,glow;out vec4 o;
+uniform vec2 r,c,m;uniform float t,flow,pw,k,hz,glow,neb,snow,land;out vec4 o;
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*noise(p);p=mat2(1.6,1.2,-1.2,1.6)*p+3.1;a*=.5;}return s;}
 void main(){
   vec2 p=(gl_FragCoord.xy-c)/r.y;
   float d=length(p)+1e-4,a=atan(p.y,p.x)/6.28318+.5,px=1./r.y;
@@ -247,12 +262,22 @@ void main(){
     q+=line*(g>.90?ice:(g>.68?fire:blue))*(1.1+g)*smoothstep(.02,.26,d);
   }
   q*=pw;
+  /* la nébuleuse laissée par la supernova */
+  if(neb>.003){
+    vec2 np=p/(.22+1.25*(1.-exp(-k*.85)));
+    float n1=fbm(np*2.6+31.),n2=fbm(np*3.4+n1*2.4+vec2(t*.05,17.)),cl=smoothstep(.34,.80,n2)*exp(-dot(np,np)*.9);
+    vec3 nc=mix(blue*vec3(.8,.9,1.),fire,smoothstep(.40,.62,n1));
+    q+=(nc*cl*1.5+ice*pow(cl,3.)*1.3)*neb;
+    /* rayons */
+    vec2 dir=p/d;float ray=pow(noise(dir*7.+k*.35+40.),3.)*noise(dir*17.-k*.5+80.);
+    q+=mix(ice,blue,min(1.,d*1.6))*ray*3.4*exp(-d*1.9)*min(1.,neb);
+  }
   /* halo de charge autour de la carte */
   q+=(blue*.75+ice*.25*glow)*glow*.055/(d*d+.035);
   /* ondes de choc en pointillés */
   if(k>0.){
     for(float i=0.;i<4.;i++){
-      float e=k-i*.13,R=1.35*(1.-exp(-e*1.7)),x=d-R,f=exp(-e*1.5)*step(0.,e);
+      float e=k-i*.13,R=1.35*(1.-exp(-e*1.7)),x=d-R,f=exp(-e*1.5)*step(0.,e)*(i<.5?1.:smoothstep(.04,.30,R));
       float dots=mix(1.,smoothstep(-.2,.2,sin(a*6.28318*(60.+i*24.))),step(.5,i));
       q+=(exp(-pow(x*(i<.5?26.:150.),2.))*dots+.35*exp(-pow(max(-x,0.)*7.,2.))*smoothstep(.05,-.05,x)*step(i,.5))*f*(i<.5?mix(ice,blue,smoothstep(0.,.7,e)):(mod(i,2.)<.5?blue:fire))*2.;
     }
@@ -270,11 +295,74 @@ void main(){
   sun+=l*step(y,-.05)*mix(blue,fire,step(.75,fract(floor(s)*.25+.01)))*.30*exp(-dn*3.2);
   q*=mix(1.,smoothstep(-.17,-.02,y),smoothstep(.45,1.,hz));
   q+=sun*smoothstep(0.,.35,hz)*.92;
+  /* la carte se pose : une onde fine */
+  if(land>0.){float R=1.1*(1.-exp(-land*1.9));
+    q+=(exp(-pow((d-R)*110.,2.))*smoothstep(-.2,.2,sin(a*6.28318*96.))*ice+exp(-pow((d-R*.8)*60.,2.))*blue*.5)*exp(-land*1.8)*1.3;}
+  /* neige de lumière */
+  if(snow>.003)for(float i=0.;i<4.;i++){
+    vec2 g=p*(5.+i*4.)+vec2(sin(t*.35+i*2.)*.35+i*3.7,t*(.34+.10*i)),id=floor(g);
+    float h1=hash(id+i*9.),h2=hash(id+i*5.+50.);
+    vec2 f=fract(g)-.5-(vec2(h1,h2)-.5)*.7;
+    float tw=.6+.4*sin(t*1.7+h1*30.);
+    q+=smoothstep(.05+.05*h2,0.,length(f))*step(.45,h1)*tw*mix(ice,h2>.8?fire:blue,.25+.35*h2)*snow*(.95-.15*i)*mix(.35,1.,smoothstep(-.25,.0,y));
+  }
   q=1.-exp(-q*1.35);
   o=vec4(q+(hash(gl_FragCoord.xy+fract(t)*7.)-.5)*.02,1.);
-}`, ['r', 'c', 'm', 't', 'flow', 'pw', 'k', 'hz', 'glow']);
+}`, ['r', 'c', 'm', 't', 'flow', 'pw', 'k', 'hz', 'glow', 'neb', 'snow', 'land']);
+
+/* ── Le trou noir : la lumière est vraiment déviée, rayon par rayon ── */
+const H = make(sg, `#version 300 es
+precision highp float;
+uniform vec2 r,c;uniform float t,dist,inc,roll,amt,zoom,flare;out vec4 o;
+float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+void main(){
+  vec2 p0=(gl_FragCoord.xy-c)/r.y,p=p0*zoom;
+  float cr=cos(roll),sr=sin(roll);p=mat2(cr,-sr,sr,cr)*p;
+  vec3 ro=dist*vec3(0.,sin(inc),-cos(inc)),f=-normalize(ro),ri=vec3(1,0,0),u=cross(f,ri);
+  vec3 v=normalize(p.x*ri+p.y*u+1.1*f),x=ro,hv=cross(x,v),col=vec3(0.);
+  vec3 blue=vec3(.10,.32,1.),fire=vec3(1.,.24,.05),ice=vec3(.80,.92,1.);
+  float h2=dot(hv,hv),tr=1.,near=99.;bool fell=false;
+  for(int i=0;i<76;i++){
+    float R=length(x);near=min(near,R);
+    if(R<1.){fell=true;break;}
+    if(R>dist*1.15&&dot(x,v)>0.)break;
+    float ds=clamp(R*.13,.04,2.4);
+    v-=1.5*h2*x/(R*R*R*R*R)*ds;
+    vec3 n=x+v*ds;
+    if(x.y*n.y<0.){
+      vec3 q=mix(x,n,x.y/(x.y-n.y));float d=length(q.xz);
+      if(d>2.3&&d<10.5){
+        float w=smoothstep(2.3,3.1,d)*smoothstep(10.5,5.,d),an=atan(q.z,q.x),s=d*4.6,id=floor(s);
+        float om=5.5*pow((id+.5)/4.6,-1.5),N=floor(34.+id*5.);
+        float line=smoothstep(.30,.10,abs(fract(s)-.5))*smoothstep(-.15,.35,sin((an-t*om)*N));
+        float vis=smoothstep(.02,.16,abs(normalize(v).y));
+        float cloud=.55+.45*sin(an*3.-t*5.5*pow(d,-1.5)*3.+d*2.1)*sin(an*2.+d*1.3-t*2.);
+        float dop=dot(normalize(vec3(-q.z,0.,q.x)),-normalize(v));
+        vec3 k=mix(fire,blue,smoothstep(-.42,.30,dop));
+        k=mix(k,ice,smoothstep(5.2,2.7,d)*.80);
+        float br=pow(1.+.55*dop,2.);
+        col+=tr*w*br*(k*cloud*(.30+2.6/(d*d)*3.)+mix(k,ice,.35)*line*mix(.35,1.5,vis));
+        tr*=1.-w*.55;
+      }
+    }
+    x=n;
+  }
+  if(!fell){
+    vec3 dd=normalize(v)*46.,id=floor(dd),ff=fract(dd)-.5;float hs=hash(id.xy+id.z*7.3);
+    col+=tr*step(.965,hs)*smoothstep(.22,0.,length(ff))*mix(ice,blue,hash(id.zy+3.))*1.6;
+    /* anneau de photons */
+    col+=tr*ice*exp(-pow((near-1.52)/.07,2.))*1.7;
+  }
+  /* éclat anamorphique pendant l'effondrement */
+  float L=length(p0)+1e-4;
+  col+=flare*(vec3(1.)*exp(-L*60.)*3.+ice*.004/(L*L+.0012)*.6+blue*exp(-abs(p0.y)*260.)*exp(-abs(p0.x)*5.)*2.2);
+  col=1.-exp(-col*1.3);
+  o=vec4((col+(hash(gl_FragCoord.xy+fract(t)*7.)-.5)*.02)*amt,amt);
+}`, ['r', 'c', 't', 'dist', 'inc', 'roll', 'amt', 'zoom', 'flare']);
+sg?.blendFunc(sg.ONE, sg.ONE_MINUS_SRC_ALPHA);
+let quality = 1, slow = 0, rest = 0;
 const fit = () => {
-  const k = Math.min(devicePixelRatio || 1, 1.6);
+  const k = Math.min(devicePixelRatio || 1, 1.6) * quality;
   sky.width = Math.round(innerWidth * k); sky.height = Math.round(innerHeight * k);
   sg?.viewport(0, 0, sky.width, sky.height);
 };
@@ -331,27 +419,75 @@ addEventListener('pointerup', drop); addEventListener('pointercancel', drop);
 /* Au clavier ou avec un lecteur d’écran, un appui suffit */
 grip.addEventListener('click', e => { if (e.detail === 0) reveal() });
 
-/* ── Activer : la charge, l'explosion, l'horizon ── */
-const CHARGE = 1.7;
-let act = null, blown = false, flow = 0, hz = 0, hz0 = 0, hot = 0;
+/* ── Activer : charge, trou noir, silence, supernova, renaissance ──
+   Tous les instants sont en secondes depuis l'appui. */
+const T1 = 1.5,   // la carte est avalée
+      T2 = 2.15,  // elle a disparu
+      T3 = 4.35,  // le trou noir s'effondre
+      T4 = 4.72,  // noir complet
+      T5 = 5.05;  // supernova
+let act = null, bang = false, taken = false, flow = 0, hot = 0, spin = 0, swirl = 0, sx = 1, sy = 1, seen = 1;
+let left = {hz: 0, neb: 0, snow: 0};
+const sky0 = {pw: 0, glow: 0, hz: 0, neb: 0, snow: 0, k: 0, land: 0};
+const ease = (a, b, v) => { const x = clamp((v - a) / (b - a), 0, 1); return x * x * (3 - 2 * x) };
 const finish = () => {
   app.classList.remove('boom'); app.classList.add('done');
   $('go').textContent = 'Revoir'; $('go').focus({preventScroll: true, focusVisible: false});
 };
 const activate = () => {
   if (!open || app.classList.contains('boom')) return;
-  sky.style.visibility = 'visible'; drag = null; rx.to = 0;
-  if (still) { act = 99; blown = true; hz = 1; $('date').textContent = 'Activé'; finish(); return }
+  sky.style.visibility = 'visible'; drag = null; rx.to = 0; $('date').textContent = 'Activé';
+  if (still) { act = 99; bang = taken = true; left = {hz: 1, neb: 0, snow: .5}; finish(); return }
+  $('date').textContent = app.classList.contains('done') ? 'Activé' : '12/26';
+  left = {hz: sky0.hz, neb: sky0.neb, snow: sky0.snow};
   app.classList.remove('done'); app.classList.add('boom');
-  act = 0; blown = false; hz0 = hz;
-  buzz([15, 190, 20, 160, 25, 130, 30, 100, 35, 75, 45, 55, 60, 40, 80, 25, 110]);
-};
-const burst = () => {
-  blown = true; hot = 1.25; sc.to = 1; sc.s = .085;
-  ry.to = Math.ceil(ry.v / 360) * 360 + 1080; ry.s = 34;
-  $('date').textContent = 'Activé'; buzz([260, 60, 90, 60, 40]);
+  act = 0; bang = taken = false;
+  buzz([15, 190, 20, 160, 25, 130, 30, 100, 35, 75, 45, 55, 60, 40, 80, 25, 260, 330, 45, 90, 30, 520, 45, 90, 30, 420, 45, 60, 45]);
+  if (PASS.son) try { score() } catch {}
 };
 $('go').addEventListener('click', activate);
+
+/* ── Le son, entièrement synthétisé ── */
+let ac = null, bus = null;
+const compose = (ac, out, t0) => {
+  const N = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), nd = N.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const env = (pts) => { const g = ac.createGain(); g.gain.setValueAtTime(1e-4, t0); for (const [t, v] of pts) g.gain.exponentialRampToValueAtTime(Math.max(v, 1e-4), t0 + t); g.connect(out); return g };
+  const tone = (type, f, pts) => {
+    const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f[0][1], t0 + f[0][0]);
+    for (const [t, v] of f.slice(1)) o.frequency.exponentialRampToValueAtTime(v, t0 + t);
+    o.connect(env(pts)); o.start(t0 + Math.max(0, pts[0][0] - .02)); o.stop(t0 + pts.at(-1)[0] + .05);
+  };
+  const air = (type, q, f, pts) => {
+    const s = ac.createBufferSource(), b = ac.createBiquadFilter(); s.buffer = N; s.loop = true; b.type = type; b.Q.value = q;
+    b.frequency.setValueAtTime(f[0][1], t0 + f[0][0]); for (const [t, v] of f.slice(1)) b.frequency.exponentialRampToValueAtTime(v, t0 + t);
+    s.connect(b); b.connect(env(pts)); s.start(t0 + Math.max(0, pts[0][0] - .02)); s.stop(t0 + pts.at(-1)[0] + .05);
+  };
+  /* montée */
+  air('bandpass', 1.4, [[0, 220], [T1, 3200], [T2, 260]], [[.02, .01], [T1, .30], [T2, .05], [T2 + .2, 1e-4]]);
+  tone('triangle', [[0, 70], [T1, 440], [T2, 36]], [[.02, .02], [T1, .20], [T2, .30], [T2 + .3, 1e-4]]);
+  tone('sine', [[0, 105], [T1, 663], [T2, 54]], [[.02, .01], [T1, .10], [T2, .10], [T2 + .3, 1e-4]]);
+  /* trou noir : grondement et battements */
+  for (const [f, v] of [[55, .22], [55.7, .22], [82.4, .10], [110.6, .06]]) tone('sine', [[T1, f], [T3, f], [T4, f * 2.6]], [[T1, .001], [T2 + .3, v], [T3, v], [T4 - .03, .02], [T4, 1e-4]]);
+  air('lowpass', 2, [[T1, 120], [T3, 420], [T4, 5200]], [[T1, .001], [T2 + .4, .16], [T3, .16], [T4 - .04, .34], [T4, 1e-4]]);
+  for (const b of [2.62, 3.34, 3.96]) tone('sine', [[b, 96], [b + .25, 38]], [[b, 1e-4], [b + .015, .5], [b + .34, 1e-4]]);
+  /* supernova */
+  air('lowpass', .7, [[T5, 9000], [T5 + .5, 1500], [T5 + 3, 90]], [[T5 - .005, 1e-4], [T5 + .012, .85], [T5 + .5, .32], [T5 + 3.2, 1e-4]]);
+  tone('sine', [[T5, 150], [T5 + .3, 46], [T5 + 2.2, 27]], [[T5 - .005, 1e-4], [T5 + .015, .9], [T5 + .7, .45], [T5 + 2.6, 1e-4]]);
+  /* la carte renaît : accord cristallin */
+  [293.66, 440, 587.33, 739.99, 880, 1174.66, 1479.98].forEach((f, i) => {
+    const a = T5 + .75 + i * .11;
+    tone(i < 3 ? 'triangle' : 'sine', [[a, f]], [[a, 1e-4], [a + .03, .085 - i * .007], [a + 4.2 - i * .25, 1e-4]]);
+  });
+};
+const score = () => {
+  ac ??= new (window.AudioContext || window.webkitAudioContext)();
+  ac.resume?.();
+  bus?.disconnect();
+  bus = ac.createGain(); bus.gain.value = .5;
+  const c = ac.createDynamicsCompressor(); c.threshold.value = -14; c.ratio.value = 6; bus.connect(c); c.connect(ac.destination);
+  compose(ac, bus, ac.currentTime + .03);
+};
 
 /* ── La carte tourne ── */
 let asked = false;
@@ -384,25 +520,49 @@ addEventListener('visibilitychange', () => { base = null; gx.to = gy.to = 0 });
 /* ── Une seule boucle ── */
 let last = 0, T = 8, shownBack = null;
 const frame = now => {
-  const dt = clamp((now - last) / 16.67 || 1, .2, 2.5); last = now;
+  const ms = now - last, dt = clamp(ms / 16.67 || 1, .2, 2.5); last = now;
   T += dt / 60 * (still ? 0 : 1);
   if (!hold) step(slide, dt);
-  let shake = 0, pw = 0, glow = 0;
+  let shake = 0;
+  const K = sky0, B = {amt: 0, dist: 20, inc: .2, roll: .4, zoom: 1, flare: 0};
   if (act != null) {
-    act += dt / 60;
-    if (!blown) {
-      const c = clamp(act / CHARGE, 0, 1);
-      hot = c ** 2.4; glow = c * c * 1.5; pw = .25 + c * 1.1; shake = c ** 3 * 5;
-      flow -= (.12 + 1.9 * c * c) * dt / 60; sc.to = 1 - .16 * c; hz = hz0 * (1 - c) ** 2;
-      ry.v += c ** 2.6 * 21 * dt; ry.to = ry.v; ry.s = 0;
-      if (c === 1) burst();
+    act += still ? 0 : clamp(ms / 1000, 0, .1);
+    K.pw = K.glow = K.k = K.land = 0; sx = sy = 1; swirl = 0; seen = 1;
+    if (act < T2) {
+      /* 1. charge, puis la carte s'étire et tombe */
+      const c = clamp(act / T1, 0, 1), s = clamp((act - T1) / (T2 - T1), 0, 1), out = (1 - c) ** 2;
+      hot = c ** 2.4 * 1.1; K.glow = c * c * 1.5 * (1 - s); K.pw = (.25 + c * 1.1) * (1 - s); shake = c ** 3 * 6;
+      flow -= (.12 + 2.1 * c * c + 3 * s) * dt / 60;
+      K.hz = left.hz * out; K.neb = left.neb * out; K.snow = left.snow * out;
+      ry.v += (c ** 2.6 * 21 + s * 12) * dt; ry.to = ry.v; ry.s = 0; spin = ry.v;
+      sc.v = sc.to = 1 - .14 * c * c; sc.s = 0;
+      sx = (1 - s) ** 2.2; sy = (1 + 1.5 * Math.sin(Math.PI * Math.min(1, s * 1.15))) * (1 - s ** 4); swirl = s * s * 150;
+    } else if (act < T5) {
+      /* 2. seul dans le noir */
+      seen = 0; hot = 0; K.hz = K.neb = K.snow = 0;
     } else {
-      const e = act - CHARGE;
-      hot *= .93 ** dt; pw = 1.7 * Math.exp(-e * .95) + .16; flow += (2.5 * Math.exp(-e * 1.25) + .035) * dt / 60;
-      shake = 9 * Math.exp(-e * 4.5); glow = Math.exp(-e * 2) * 1.2;
-      const g = clamp((e - .35) / 2.3, 0, 1); hz = still ? 1 : 1 - (1 - g) ** 3;
-      if (e > 1.7 && app.classList.contains('boom')) finish();
+      /* 3. supernova, puis la carte renaît */
+      const e = act - T5;
+      if (!bang) { bang = true; buzz([420, 70, 110, 70, 60, 300, 25]); $('date').textContent = 'Activé'; spin = Math.ceil(spin / 360) * 360 + 1080 }
+      K.k = e + 1e-3; K.pw = 2.1 * Math.exp(-e * .85) + .14; flow += (2.9 * Math.exp(-e * 1.05) + .035) * dt / 60;
+      shake = 16 * Math.exp(-e * 3.4); K.glow = Math.exp(-e * 1.6) * 1.3;
+      const q = clamp((e - .5) / 1.45, 0, 1), back = 1 + 2.2 * (q - 1) ** 3 + 1.2 * (q - 1) ** 2;
+      seen = q > 0 ? 1 : 0; sc.v = sc.to = Math.max(.001, back); sc.s = 0;
+      if (q < 1) { ry.v = ry.to = spin - 1260 * (1 - q) ** 3; ry.s = 0; hot = 1.2 * (1 - q) ** 1.4; swirl = -40 * (1 - q) ** 2 } else { if (!taken) { taken = true; ry.v = ry.to = spin } hot *= .9 ** dt }
+      K.land = Math.max(0, e - 1.55);
+      K.hz = still ? 1 : 1 - (1 - clamp((e - .9) / 2.3, 0, 1)) ** 3;
+      K.neb = Math.exp(-e * .55) * 1.25 * (1 - Math.exp(-e * 9)) + .10; K.snow = ease(1.6, 4, e) * .8;
+      if (e > 2.15 && app.classList.contains('boom')) finish();
     }
+    if (act > T1 && act < T5) {
+      const u = (act - T1) / (T3 - T1), z = clamp((act - T3) / (T4 - T3), 0, 1);
+      B.amt = ease(T1 + .1, T2, act); B.dist = 34 - 20.5 * ease(0, 1, u); B.inc = .62 - .50 * ease(0, 1, u); B.roll = .75 - .42 * u;
+      B.zoom = 1 / Math.max(.004, (1 - z) ** 2.6); B.flare = z ** 2 * 1.6 * (1 - ease(T4 - .05, T4 + .10, act));
+      shake = Math.max(shake, z * 7);
+      if (act > T4) B.zoom = 1e4;
+    }
+    /* Si le téléphone peine, on baisse la définition plutôt que la fluidité */
+    if (ms < 120) { slow += (ms - slow) * .12; if (rest-- < 0 && slow > 23 && quality > .5) { quality *= .82; rest = 14; slow = 16; fit() } }
   }
   step(sc, dt);
   if (!drag) step(ry, dt);
@@ -414,7 +574,8 @@ const frame = now => {
   const calm = still || base ? 0 : 1, idle = Math.sin(T * .9) * 3.5 * calm;
   const Y = ry.v + idle + gx.v, X = rx.v + Math.cos(T * .7) * 2 * calm - gy.v;
   const jx = (Math.random() - .5) * shake, jy = (Math.random() - .5) * shake;
-  card.style.transform = `translate(${jx}px,${jy}px) scale(${sc.v}) rotateX(${X}deg) rotateY(${Y}deg)`;
+  card.style.transform = `translate(${jx}px,${jy}px) rotate(${swirl}deg) scale(${sc.v * sx},${sc.v * sy}) rotateX(${X}deg) rotateY(${Y}deg)`;
+  card.style.opacity = seen;
   const n = ((Y + 180) % 360 + 360) % 360 - 180, back = Math.abs(n) > 90;
   card.style.setProperty('--gx', 40 - n * 1.6 + '%'); card.style.setProperty('--gy', 12 + X * 3 + '%');
   if (back !== shownBack) {
@@ -422,19 +583,28 @@ const frame = now => {
     /* Safari oublie parfois de masquer la face cachée : on le fait nous-mêmes */
     for (const [f, on] of [[front, !back], [rear, back]]) { f.style.opacity = on ? 1 : 0; f.setAttribute('aria-hidden', !on) }
   }
-  if (U) {
+  if (U && seen) {
     gl.uniform2f(U.r, art.width, art.height); gl.uniform2f(U.m, clamp(n / 40, -2, 2), X / 16);
     gl.uniform1f(U.t, T); gl.uniform1f(U.lit, lit.v); gl.uniform1f(U.hot, hot);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (back) g2.drawImage(art, 0, 0, art2.width, art2.height);
   }
-  if (V && act != null) {
+  if (V && H && act != null) {
     const b = stage.getBoundingClientRect(), k = sky.width / innerWidth;
-    sg.uniform2f(V.r, sky.width, sky.height);
-    sg.uniform2f(V.c, (b.left + b.width / 2 + jx) * k, sky.height - (b.top + b.height / 2 + jy) * k);
-    sg.uniform2f(V.m, gx.v / 34, gy.v / 24);
-    for (const [n, v] of [['t', T], ['flow', flow], ['pw', pw], ['k', blown ? act - CHARGE : 0], ['hz', hz], ['glow', glow]]) sg.uniform1f(V[n], v);
-    sg.drawArrays(sg.TRIANGLES, 0, 3);
+    const cx = (b.left + b.width / 2 + jx) * k, cy = sky.height - (b.top + b.height / 2 + jy) * k;
+    if (B.amt < 1) {
+      sg.disable(sg.BLEND); sg.useProgram(V.pr);
+      sg.uniform2f(V.r, sky.width, sky.height); sg.uniform2f(V.c, cx, cy); sg.uniform2f(V.m, gx.v / 34, gy.v / 24);
+      sg.uniform1f(V.t, T); sg.uniform1f(V.flow, flow);
+      for (const n in K) sg.uniform1f(V[n], K[n]);
+      sg.drawArrays(sg.TRIANGLES, 0, 3);
+    }
+    if (B.amt > 0) {
+      sg.enable(sg.BLEND); sg.useProgram(H.pr);
+      sg.uniform2f(H.r, sky.width, sky.height); sg.uniform2f(H.c, cx, cy); sg.uniform1f(H.t, T);
+      for (const n in B) sg.uniform1f(H[n], B[n]);
+      sg.drawArrays(sg.TRIANGLES, 0, 3);
+    }
   }
   requestAnimationFrame(frame);
 };
